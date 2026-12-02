@@ -5,10 +5,10 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SENSITIVE_ENV_PATTERN, type SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
-import { GIT_LOCATION, agentVariables, credentialHelper, runAsWorker, verifyDirectory, withoutDirectory, workerBin, workerGitConfig, writeEnvironment }
+import { GIT_LOCATION, agentVariables, credentialHelper, runAsWorker, verifyDirectory, verifyEnvironment, withoutDirectory, workerBin, workerGitConfig, writeEnvironment }
   from '../src/infra/environment.ts'
 import { CliError } from '../src/infra/commands.ts'
-import { testDeployment } from './fixtures/deployment.ts'
+import { testDeployment, testDeploymentWithoutGithub } from './fixtures/deployment.ts'
 import { gitEnv } from './fixtures/git.ts'
 
 // Git and shell subprocesses can exceed the 5s default timeout when the test suite runs in parallel.
@@ -37,6 +37,12 @@ describe('worker shims', () => {
     const bin = workerBin(dir)
     await expect(exec(join(bin, 'lark-cli'), ['im', '+chat-list'])).rejects.toMatchObject({ code: 1, stderr: 'lark-cli is unavailable: this installation has no Feishu bot.\n' })
     await expect(exec(join(bin, 'personal-gh'), [])).rejects.toMatchObject({ code: 1, stderr: 'personal-gh is blocked in this installation; use gh, which acts as agent-bot.\n' })
+  })
+  it('make `gh` fail in a deployment without GitHub, and blocked commands name no GitHub account', async () => {
+    await writeEnvironment(testDeploymentWithoutGithub({ stateDir: dir }), ['personal-gh'])
+    const bin = workerBin(dir)
+    await expect(exec(join(bin, 'gh'), ['api', 'user'])).rejects.toMatchObject({ code: 1, stderr: 'gh is unavailable: this installation has no GitHub Source.\n' })
+    await expect(exec(join(bin, 'personal-gh'), [])).rejects.toMatchObject({ code: 1, stderr: 'personal-gh is blocked in this installation.\n' })
   })
   it('keep `gh` and `lark-cli` working, and shim no `git`, when the blocked commands name the commands workers need', async () => {
     const gh = program(join(dir, 'gh-agent'), 'echo gh "$@"'), lark = program(join(dir, 'lark-bot'), 'echo lark "$@"')
@@ -93,6 +99,21 @@ describe('agent git configuration', () => {
     await expect(git('-C', 'repo', 'commit', '--allow-empty', '-q', '-m', 'without identity')).rejects.toMatchObject({ stderr: expect.stringContaining('no email was given') })
     await git('-C', 'repo', '-c', 'user.name=Alice', '-c', 'user.email=alice@example.com', 'commit', '--allow-empty', '-q', '-m', 'with identity')
     expect(await git('-C', 'repo', 'log', '-1', '--format=%an <%ae> / %cn <%ce>')).toBe('Alice <alice@example.com> / Alice <alice@example.com>')
+  })
+  it('without GitHub, configures no HTTPS credential, leaves SSH remotes as they are, and still passes the setup check', async () => {
+    const deployment = testDeploymentWithoutGithub({ stateDir: dir })
+    await writeEnvironment(deployment, [])
+    const env = workerEnv({ PATH: process.env.PATH, HOME: dir, ...agentVariables(dir) })
+    const git = async (...args: string[]): Promise<string> => (await exec('git', args, { cwd: dir, env })).stdout.trim()
+    await git('init', '-q', 'repo')
+    const remote = 'ssh://git@git.example.com:1022/team/widgets.git'
+    await git('-C', 'repo', 'remote', 'add', 'origin', remote)
+    expect(await git('-C', 'repo', 'remote', 'get-url', '--push', 'origin')).toBe(remote)
+    expect(readFileSync(workerGitConfig(dir), 'utf8')).not.toContain('github.com')
+    expect(await git('config', '--get-all', 'credential.helper')).toBe('')
+    await expect(verifyEnvironment(deployment, subprocess(workerGitConfig(dir)), new AbortController().signal)).resolves.toBeUndefined()
+    // A git that does not read the agent's configuration fails the check, with or without GitHub.
+    await expect(verifyEnvironment(deployment, subprocess(join(dir, 'missing')), new AbortController().signal)).rejects.toMatchObject({ code: 'gitTooOld' })
   })
 })
 

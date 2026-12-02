@@ -78,11 +78,13 @@ export class Setup {
     const probe = this.probe()
     const deployment = await resolveDeployment(machine, settings.sources.github?.config, probe)
     const feishu = await resolveFeishuBot(machine, settings.sources.feishu?.config, probe).catch((error: unknown) => {
-      if (!(error instanceof SetupError)) throw error
+      // Without GitHub, Feishu is the only way a request reaches the agent, so its problem is a setup problem.
+      if (!(error instanceof SetupError) || !deployment.github) throw error
       this.feishuProblem = error.problem
       context.logger.warn('dsh-superagent leaves Feishu out: %s', error.message)
       return undefined
     })
+    if (!deployment.github && !feishu) throw new SetupError('sourceUnset')
     const resolved = { ...deployment, ...(feishu ? { feishu } : {}) }
     const machineProblem = (error: unknown): never => {
       if (error instanceof SetupError) throw error

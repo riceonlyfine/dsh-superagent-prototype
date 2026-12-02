@@ -1,0 +1,15 @@
+# Profile configuration for a deployment without GitHub: requests come from Feishu, and workers deliver to a GitLab
+# repository over SSH ($DSH_HOME/profiles/<profile>/cordis.patch.yml). Replace <placeholders> before the first start;
+# see docs/gitlab-feishu.zh.md.
+- id: webserver
+  config:
+    host: 127.0.0.1
+    port: 3082
+- id: dsh-superagent
+  config:
+    stateDir: <absolute path, for example /home/me/.dsh/state/superagent>
+# No GitHub: its Source polls nothing, and its settings card stays empty.
+- id: dsh-superagent-github
+  disabled: true
+- id: dsh-superagent-feishu
+  disabled: false

@@ -868,6 +868,29 @@ it('reports each setup problem where the operator fixes it, and checks the agent
   expect(next.feishuProblem).toMatchObject({ place: 'feishu', code: 'feishuUserIdentity', values: { mode: 'off' } })
 })
 
+it('runs without GitHub when the GitHub Source card is empty: Feishu alone, no gh, and no GitHub credential', async () => {
+  const withoutGithub: Accounts = { github: { repository: '', cli: '' } }
+  answers['git config -z --show-origin --get-all user.useConfigOnly'] = `file:${workerGitConfig(directory)}\0true\0`
+  const next = await restart({}, withoutGithub)
+  await next.ready
+  expect(next.setupProblem).toBeUndefined()
+  expect(next.configured()).toBe(true)
+  expect(next.deployment.github).toBeUndefined()
+  expect(next.deployment.feishu).toMatchObject({ botId: 'ou_bot' })
+  expect(readFileSync(workerGitConfig(directory), 'utf8')).not.toContain('github.com')
+  expect(readFileSync(join(directory, 'worker-bin', 'gh'), 'utf8')).toContain('gh is unavailable: this installation has no GitHub Source.')
+  expect(() => next.commands.repository).toThrow('This installation has no GitHub Source')
+  expect((await api('GET', 'state')).body).toMatchObject({ setup: { accounts: { repository: null, agent: null, feishu: { botId: 'ou_bot' } } } })
+  // Without GitHub, Feishu is the only way in: no bot, or a broken one, is a setup problem.
+  const alone = await restart({}, { ...withoutGithub, feishu: null })
+  await alone.ready
+  expect(alone.setupProblem).toMatchObject({ place: 'feishu', code: 'sourceUnset' })
+  answers[`${BOT()} config strict-mode`] = 'strict-mode: off (source: profile)'
+  const broken = await restart({}, withoutGithub)
+  await broken.ready
+  expect(broken.setupProblem).toMatchObject({ place: 'feishu', code: 'feishuUserIdentity', values: { mode: 'off' } })
+})
+
 it('reports a failure to write the agent environment as environmentFailed and leaves this process\'s environment as it was', async () => {
   await runtime.stop()
   // The shim directory cannot be made: a file has its name.

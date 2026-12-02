@@ -50,10 +50,24 @@ export const FeishuBotSchema = z.object({ cli: z.string().trim().default('') })
 /** Source configuration keys that affect deployment setup and trigger a restart when changed. */
 export const SETUP_FIELDS: Readonly<Record<string, readonly string[]>> = { github: Object.keys(GithubAccountsSchema.shape), feishu: Object.keys(FeishuBotSchema.shape) }
 
+export interface GithubAccount { cli: string; login: string; noreply: string }
+/**
+ * The resolved deployment. `repository` and `github` are set together, or both absent when the GitHub Source card is left
+ * empty: the deployment then runs without GitHub, takes requests from Feishu only, and its workers reach their repository
+ * through the operator's own git remote and credentials (for example a GitLab server over SSH).
+ */
 export interface Deployment extends Machine {
-  repository: string
-  github: { cli: string; login: string; noreply: string }
+  repository?: string
+  github?: GithubAccount
   feishu?: FeishuBot
+}
+/** A deployment with GitHub, as the GitHub Source and every GitHub call need it. */
+export type GithubDeployment = Deployment & { repository: string; github: GithubAccount }
+export const hasGithub = (deployment: Deployment): deployment is GithubDeployment => !!deployment.github && !!deployment.repository
+/** The deployment's GitHub part, or an error naming that this installation runs without GitHub. */
+export function githubOf(deployment: Deployment): GithubDeployment {
+  if (!hasGithub(deployment)) throw new Error('This installation has no GitHub Source; GitHub is unavailable.')
+  return deployment
 }
 export interface FeishuBot { cli: string; appId: string; brand: 'feishu' | 'lark'; botId: string; name: string }
 
@@ -83,11 +97,15 @@ function parsed<T>(schema: z.ZodType<T>, text: string): T | undefined {
   const result = schema.safeParse(value)
   return result.success ? result.data : undefined
 }
-/** Verify the agent's GitHub CLI identity and push access to the configured repository. */
+/**
+ * Verify the agent's GitHub CLI identity and push access to the configured repository.
+ * A GitHub Source with neither a repository nor a CLI means a deployment without GitHub, which resolves to the machine alone.
+ */
 export async function resolveDeployment(machine: Machine, github: unknown, probe: Probe, path = process.env.PATH ?? ''): Promise<Deployment> {
   const { stateDir } = machine
   const accounts = GithubAccountsSchema.parse(github ?? {})
   const remote = accounts.repository
+  if (!remote && !accounts.cli) return { ...machine }
   if (!remote) throw new SetupError('repositoryUnset')
   if (!accounts.cli) throw new SetupError('agentCliUnset')
   let cli: string

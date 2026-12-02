@@ -1,0 +1,56 @@
+#!/bin/sh
+# gitlab-api: the agent's GitLab API v4 client, limited to one project, for deployments without GitHub.
+#
+# Configuration, in $GITLAB_AGENT_CONFIG (default ~/.config/gitlab-agent), readable only by the operator:
+#   url      the GitLab base URL, for example https://git.example.com
+#   project  the project path, for example team/widgets
+#   header   one line, `PRIVATE-TOKEN: <the agent account's personal access token, scope api>`
+# The token stays in a file and reaches curl through `-H @file`, so it never appears in a process list or an argument.
+#
+# Usage:
+#   gitlab-api me                                   the account the token belongs to
+#   gitlab-api [-X METHOD] <path> [--data-file F]   a call on a path inside the project, such as `merge_requests?state=opened`
+#                                                   or `merge_requests/12/notes`; F is a JSON body, `-` reads it from stdin
+# Output: the response body. Exit status 22 with the body on stderr when GitLab answers 400 or above.
+set -eu
+
+dir=${GITLAB_AGENT_CONFIG:-"$HOME/.config/gitlab-agent"}
+usage() { echo 'usage: gitlab-api me | gitlab-api [-X METHOD] <path inside the project> [--data-file FILE|-]' >&2; exit 2; }
+read_value() {
+  [ -r "$dir/$1" ] || { echo "gitlab-api: $dir/$1 is missing; see scripts/gitlab-api" >&2; exit 2; }
+  sed -n '1{s/[[:space:]]*$//;p;}' "$dir/$1"
+}
+
+method=GET
+data=
+path=
+while [ $# -gt 0 ]; do
+  case $1 in
+    -X|--method) [ $# -ge 2 ] || usage; method=$(printf '%s' "$2" | tr '[:lower:]' '[:upper:]'); shift 2 ;;
+    --data-file) [ $# -ge 2 ] || usage; data=$2; shift 2 ;;
+    -h|--help) usage ;;
+    -*) echo "gitlab-api: unknown option $1" >&2; usage ;;
+    *) [ -z "$path" ] || usage; path=$1; shift ;;
+  esac
+done
+[ -n "$path" ] || usage
+case $method in GET|POST|PUT|DELETE) ;; *) echo "gitlab-api: method $method is not allowed" >&2; exit 2 ;; esac
+
+url=$(read_value url); url=${url%/}
+project=$(read_value project)
+[ -r "$dir/header" ] || { echo "gitlab-api: $dir/header is missing; see scripts/gitlab-api" >&2; exit 2; }
+
+if [ "$path" = me ]; then
+  target="$url/api/v4/user"
+else
+  # Calls stay inside the configured project: no absolute paths, schemes or parent segments.
+  case $path in
+    /*|*://*|..|../*|*/..|*/../*|*'?'*'..'*) echo 'gitlab-api: calls are restricted to the configured project' >&2; exit 2 ;;
+  esac
+  encoded=$(printf '%s' "$project" | sed 's|/|%2F|g')
+  target="$url/api/v4/projects/$encoded/$path"
+fi
+
+set -- --silent --show-error --fail-with-body --request "$method" --header @"$dir/header" --header 'Content-Type: application/json'
+[ -z "$data" ] || set -- "$@" --data-binary @"$data"
+exec curl "$@" "$target"
