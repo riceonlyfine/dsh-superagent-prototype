@@ -84,6 +84,12 @@ it('takes no `dsh plugin` command of the profile for its service', async () => {
     `${service} node node /opt/my tools/dsh --profile superagent --no-open`)
   expect(await status('superagent')).toMatchObject({ pids: [service] })
 })
+it('finds a service whose main thread newer Node.js on Linux names node-MainThread', async () => {
+  const service = sleeper()
+  processes(`${service} node-MainThread node /home/me/.nvm/versions/node/v26.13.1/bin/dsh --profile superagent --no-open`,
+    `${sleeper()} sh sh -c dsh --profile superagent`)
+  expect(await status('superagent')).toMatchObject({ pids: [service] })
+})
 it('records the service PID at start, and still refuses a second instance the scan finds', async () => {
   const url = await answering()
   const pid = sleeper()
