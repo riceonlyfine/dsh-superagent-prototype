@@ -1,32 +1,57 @@
 #!/bin/sh
-# gitlab-api: the agent's GitLab API v4 client, limited to one project, for deployments without GitHub.
+# gitlab-api: the agent's GitLab API v4 client, limited to the configured projects, for deployments without GitHub.
 #
 # Configuration, in $GITLAB_AGENT_CONFIG (default ~/.config/gitlab-agent), readable only by the operator:
 #   url      the GitLab base URL, for example https://git.example.com
-#   project  the project path, for example team/widgets
 #   header   one line, `PRIVATE-TOKEN: <the agent account's personal access token, scope api>`
+#   repos    one project per line, `<name> <project path> <local clone> <target branch>`, for example
+#            `server team/game-server /home/me/src/game-server develop`; fields hold no spaces, and `#` starts a comment.
+#            scripts/gitlab-worktree reads it too.
+#   project  (older single-project form) the project path, used when there is no repos file
 # The token stays in a file and reaches curl through `-H @file`, so it never appears in a process list or an argument.
 #
 # Usage:
-#   gitlab-api me                                   the account the token belongs to
-#   gitlab-api [-X METHOD] <path> [--data-file F]   a call on a path inside the project, such as `merge_requests?state=opened`
-#                                                   or `merge_requests/12/notes`; F is a JSON body, `-` reads it from stdin
+#   gitlab-api me                                             the account the token belongs to
+#   gitlab-api repos                                          the configured projects, as in the repos file
+#   gitlab-api [-p NAME] [-X METHOD] <path> [--data-file F]   a call on a path inside project NAME, such as
+#                                                             `merge_requests?state=opened` or `merge_requests/12/notes`;
+#                                                             F is a JSON body, `-` reads it from stdin. -p may be omitted
+#                                                             when only one project is configured.
 # Output: the response body. Exit status 22 with the body on stderr when GitLab answers 400 or above.
 set -eu
 
 dir=${GITLAB_AGENT_CONFIG:-"$HOME/.config/gitlab-agent"}
-usage() { echo 'usage: gitlab-api me | gitlab-api [-X METHOD] <path inside the project> [--data-file FILE|-]' >&2; exit 2; }
+usage() { echo 'usage: gitlab-api me | gitlab-api repos | gitlab-api [-p NAME] [-X METHOD] <path inside the project> [--data-file FILE|-]' >&2; exit 2; }
+fail() { echo "gitlab-api: $*" >&2; exit 2; }
 read_value() {
-  [ -r "$dir/$1" ] || { echo "gitlab-api: $dir/$1 is missing; see scripts/gitlab-api" >&2; exit 2; }
+  [ -r "$dir/$1" ] || fail "$dir/$1 is missing; see scripts/gitlab-api"
   sed -n '1{s/[[:space:]]*$//;p;}' "$dir/$1"
+}
+# Prints the repos file's entries without comments or blank lines.
+repos() { sed -e 's/#.*//' -e 's/[[:space:]]*$//' -e '/^$/d' "$dir/repos"; }
+# Prints the project path of entry $1, or of the only entry when $1 is empty.
+project_of() {
+  if [ ! -r "$dir/repos" ]; then
+    [ -z "$1" ] || fail "$dir/repos is missing, so project $1 is unknown; see scripts/gitlab-api"
+    read_value project; return
+  fi
+  if [ -z "$1" ]; then
+    [ "$(repos | wc -l)" -eq 1 ] || fail "name a project with -p; configured: $(repos | awk '{print $1}' | tr '\n' ' ')"
+    repos | awk '{print $2}'; return
+  fi
+  found=$(repos | awk -v name="$1" '$1 == name { print $2; exit }')
+  [ -n "$found" ] || fail "project $1 is not configured; configured: $(repos | awk '{print $1}' | tr '\n' ' ')"
+  printf '%s\n' "$found"
 }
 
 method=GET
 data=
 path=
+name=
 while [ $# -gt 0 ]; do
   case $1 in
     -X|--method) [ $# -ge 2 ] || usage; method=$(printf '%s' "$2" | tr '[:lower:]' '[:upper:]'); shift 2 ;;
+    -p|--project) [ $# -ge 2 ] || usage; name=$2; shift 2 ;;
     --data-file) [ $# -ge 2 ] || usage; data=$2; shift 2 ;;
     -h|--help) usage ;;
     -*) echo "gitlab-api: unknown option $1" >&2; usage ;;
@@ -34,19 +59,23 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$path" ] || usage
-case $method in GET|POST|PUT|DELETE) ;; *) echo "gitlab-api: method $method is not allowed" >&2; exit 2 ;; esac
+case $method in GET|POST|PUT|DELETE) ;; *) fail "method $method is not allowed" ;; esac
 
+if [ "$path" = repos ]; then
+  [ -r "$dir/repos" ] || fail "$dir/repos is missing; see scripts/gitlab-api"
+  repos; exit 0
+fi
 url=$(read_value url); url=${url%/}
-project=$(read_value project)
-[ -r "$dir/header" ] || { echo "gitlab-api: $dir/header is missing; see scripts/gitlab-api" >&2; exit 2; }
+[ -r "$dir/header" ] || fail "$dir/header is missing; see scripts/gitlab-api"
 
 if [ "$path" = me ]; then
   target="$url/api/v4/user"
 else
-  # Calls stay inside the configured project: no absolute paths, schemes or parent segments.
+  # Calls stay inside a configured project: no absolute paths, schemes or parent segments.
   case $path in
-    /*|*://*|..|../*|*/..|*/../*|*'?'*'..'*) echo 'gitlab-api: calls are restricted to the configured project' >&2; exit 2 ;;
+    /*|*://*|..|../*|*/..|*/../*|*'?'*'..'*) fail 'calls are restricted to the configured projects' ;;
   esac
+  project=$(project_of "$name")
   encoded=$(printf '%s' "$project" | sed 's|/|%2F|g')
   target="$url/api/v4/projects/$encoded/$path"
 fi

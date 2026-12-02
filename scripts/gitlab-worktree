@@ -1,0 +1,53 @@
+#!/bin/sh
+# gitlab-worktree: check a configured GitLab project out into the current ticket's directory, on demand, so a ticket
+# that touches several repositories gets one worktree per repository it changes.
+#
+# Reads the repos file of scripts/gitlab-api ($GITLAB_AGENT_CONFIG/repos, `<name> <project path> <local clone> <target branch>`)
+# and the ticket's DSH_SUPERAGENT_DIR and DSH_SUPERAGENT_NAME, which every worker and prepare command has.
+#
+# Usage:
+#   gitlab-worktree <name>         fetch the clone, then check out $DSH_SUPERAGENT_DIR/<name> on branch agent/$DSH_SUPERAGENT_NAME,
+#                                  new from origin/<target branch>, or the existing branch when the ticket made it before;
+#                                  prints the worktree's path, and only that when it already exists
+#   gitlab-worktree --fetch-all    fetch every configured clone, for example as the prepare command
+set -eu
+
+dir=${GITLAB_AGENT_CONFIG:-"$HOME/.config/gitlab-agent"}
+fail() { echo "gitlab-worktree: $*" >&2; exit 2; }
+[ -r "$dir/repos" ] || fail "$dir/repos is missing; see scripts/gitlab-api"
+repos() { sed -e 's/#.*//' -e 's/[[:space:]]*$//' -e '/^$/d' "$dir/repos"; }
+
+case ${1:-} in
+  ''|-h|--help) echo 'usage: gitlab-worktree <name> | gitlab-worktree --fetch-all' >&2; exit 2 ;;
+  --fetch-all)
+    repos | while read -r name _ clone _; do
+      git -C "$clone" fetch --prune --quiet origin || fail "fetching $name in $clone failed"
+    done
+    exit 0 ;;
+esac
+
+name=$1
+case $name in *[!A-Za-z0-9_.-]*|.*) fail "invalid project name $name" ;; esac
+entry=$(repos | awk -v name="$name" '$1 == name { print $3, $4; exit }')
+[ -n "$entry" ] || fail "project $name is not configured; configured: $(repos | awk '{print $1}' | tr '\n' ' ')"
+clone=${entry% *}
+target=${entry##* }
+ticket_dir=${DSH_SUPERAGENT_DIR:?DSH_SUPERAGENT_DIR is not set: run this inside a ticket}
+ticket=${DSH_SUPERAGENT_NAME:?DSH_SUPERAGENT_NAME is not set: run this inside a ticket}
+worktree="$ticket_dir/$name"
+branch="agent/$ticket"
+
+if [ -e "$worktree" ]; then
+  [ "$(git -C "$worktree" rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$worktree" && pwd -P)" ] \
+    || fail "$worktree exists but is not a checkout"
+  printf '%s\n' "$worktree"; exit 0
+fi
+git -C "$clone" fetch --prune --quiet origin || fail "fetching $name in $clone failed"
+# Forget worktrees whose directories are gone, such as those of tickets cleaned up since, so their branches can be checked out again.
+git -C "$clone" worktree prune
+if git -C "$clone" show-ref --verify --quiet "refs/heads/$branch"; then
+  git -C "$clone" worktree add --quiet "$worktree" "$branch" >&2
+else
+  git -C "$clone" worktree add --quiet -b "$branch" "$worktree" "origin/$target" >&2
+fi
+printf '%s\n' "$worktree"

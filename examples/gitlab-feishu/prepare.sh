@@ -1,8 +1,5 @@
-# Prepare command for the Execution settings (one line there, or `sh <this file>`): a git worktree per ticket from a local
-# clone of the GitLab project, on a branch named after the ticket. It runs in the execution root with the ticket's
-# variables; DSH_SUPERAGENT_DIR must not exist yet. Replace /home/me/src/widgets and develop with your clone and base branch.
-set -e
-clone=/home/me/src/widgets
-base=develop
-git -C "$clone" fetch --prune origin
-git -C "$clone" worktree add -b "agent/$DSH_SUPERAGENT_NAME" "$DSH_SUPERAGENT_DIR" "origin/$base"
+# Prepare command for the Execution settings (one line there): fetch every configured GitLab clone before a ticket
+# starts. The ticket directory itself stays empty; the worker checks out only the repositories it changes, each with
+# `gitlab-worktree <name>`, into $DSH_SUPERAGENT_DIR/<name> on branch agent/$DSH_SUPERAGENT_NAME.
+# Leaving the prepare command empty also works: gitlab-worktree fetches the clone it checks out.
+/home/neo/.local/bin/gitlab-worktree --fetch-all

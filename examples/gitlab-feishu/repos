@@ -1,0 +1,6 @@
+# ~/.config/gitlab-agent/repos: the GitLab projects workers may change, read by scripts/gitlab-api (-p <name>) and
+# scripts/gitlab-worktree <name>. One per line: <name> <project path> <local clone> <target branch>; fields hold no spaces.
+# The agent account needs the Developer role in each project; clone each one first over the agent's SSH alias.
+client  game-frontend-developer/bagpackdefense_frontend  /home/neo/src/bagpackdefense_frontend  develop
+server  game-backend-developer/bagpackdefense_backend    /home/neo/src/bagpackdefense_backend   develop
+gm      game-backend-developer/bpd_gm                    /home/neo/src/bpd_gm                   develop

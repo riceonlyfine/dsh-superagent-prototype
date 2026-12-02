@@ -9,7 +9,7 @@
 | | 原版（GitHub） | 本方式（GitLab + 飞书） |
 | --- | --- | --- |
 | 需求入口 | GitHub @ 提及、飞书 | 只有飞书 |
-| 交付 | GitHub PR，PR 合并或关闭后工单自动结束 | GitLab MR；Worker 报告 `ready` 时工单结束，同一飞书话题里再说话会恢复它 |
+| 交付 | GitHub PR，PR 合并或关闭后工单自动结束 | GitLab MR，一个工单可以改多个仓库、每个仓库一个 MR；Worker 报告 `ready` 时工单结束，同一飞书话题里再说话会恢复它 |
 | MR 上的评论、流水线 | 自动送到 Worker | **不会**自动送到。要跟进时在飞书话题里说一声，Worker 会自己去读 MR |
 | 代码凭据 | `gh` 包装脚本 | git 走 SSH（agent 账号的密钥）；API 走 `gitlab-api`（token 放在文件里） |
 
@@ -56,21 +56,23 @@ sudo apt install -y tmux
 
 ## 3. 本地 clone 和 `gitlab-api`
 
-每个工单都会从这个 clone 上开一个 worktree：
+一个工单可以改多个仓库（例如客户端、服务端、GM 后台）。每个仓库在服务器上各 clone 一份；Worker 需要改哪个仓库，就从对应的 clone 开一个 worktree 到工单目录下。agent 账号要在每个项目里都是 Developer。
 
 ```bash
-mkdir -p ~/src && git clone git@gitlab-agent:game-frontend-developer/bagpackdefense_frontend.git ~/src/bagpackdefense_frontend
+mkdir -p ~/src && cd ~/src && git clone git@gitlab-agent:game-frontend-developer/bagpackdefense_frontend.git && git clone git@gitlab-agent:game-backend-developer/bagpackdefense_backend.git && git clone git@gitlab-agent:game-backend-developer/bpd_gm.git
 ```
 
-接着准备 `gitlab-api` 的配置。脚本本身在第 5 步 clone 插件代码后链接过去：
+接着准备 `gitlab-api` 和 `gitlab-worktree` 的配置。脚本本身在第 5 步 clone 插件代码后链接过去：
 
 ```bash
 mkdir -p ~/.config/gitlab-agent ~/.local/bin && chmod 700 ~/.config/gitlab-agent
 ```
 
 ```bash
-printf 'http://git.nas.moxigame.top\n' > ~/.config/gitlab-agent/url && printf 'game-frontend-developer/bagpackdefense_frontend\n' > ~/.config/gitlab-agent/project
+printf 'http://git.nas.moxigame.top\n' > ~/.config/gitlab-agent/url
 ```
+
+`repos` 文件登记 Worker 能动的项目，一行一个：`<简称> <项目路径> <本地 clone> <目标分支>`，字段里不能有空格。第 5 步会用模板 `examples/gitlab-feishu/repos` 生成它；只有一个仓库时写一行即可，调用时不用 `-p`。
 
 token 只写进文件，不要出现在命令行历史里。运行下面这条命令，粘贴 token 后按 Ctrl-D 结束输入：
 
@@ -109,10 +111,16 @@ git clone -b feat/gitlab-feishu-mode https://github.com/riceonlyfine/dsh-superag
 pnpm install && pnpm build
 ```
 
-把 `gitlab-api` 链接到 `~/.local/bin` 并验证。打印出 agent 账号的 JSON，就说明第 3 步的配置通了：
+把 `gitlab-api`、`gitlab-worktree` 链接到 `~/.local/bin`，复制 `repos` 模板（路径不同就改一下）：
 
 ```bash
-ln -sf ~/dsh-superagent/scripts/gitlab-api ~/.local/bin/gitlab-api && ~/.local/bin/gitlab-api me
+ln -sf ~/dsh-superagent/scripts/gitlab-api ~/dsh-superagent/scripts/gitlab-worktree ~/.local/bin/ && cp ~/dsh-superagent/examples/gitlab-feishu/repos ~/.config/gitlab-agent/repos
+```
+
+验证：三个项目各打印出 `develop` 分支的 JSON，最后打印出 agent 账号的 JSON，就说明第 3 步的配置和权限都通了：
+
+```bash
+for p in client server gm; do ~/.local/bin/gitlab-api -p $p repository/branches/develop | head -c 200; echo; done; ~/.local/bin/gitlab-api me | head -c 200; echo
 ```
 
 下面这条命令会从 Web 模板新建 `superagent` profile，**只在第一次安装时运行**。它会覆盖同名 profile。
@@ -157,16 +165,18 @@ ssh -L 3082:127.0.0.1:3082 neo@<服务器地址>
 
 1. **来源 › 飞书**：打开，机器人 CLI 填 `/home/neo/.local/bin/lark-bot`，然后选群（建议先选"仅 @"），保存。**不要**在 GitHub 卡片里填任何东西。
 2. **策略 › 飞书**：添加允许派活的人，或选一个群同步成员。名单为空时，任何请求都不会变成工单。
-3. **执行**：准备命令填下面这一行（换成你的 clone 路径和基准分支）：
+3. **执行**：准备命令填下面这一行。它只把所有 clone 先 fetch 一遍，工单目录一开始是空的；Worker 判断要改哪些仓库后，用 `gitlab-worktree <简称>` 把它们分别检出到工单目录下的 `client/`、`server/`、`gm/`，分支都叫 `agent/<工单名>`。准备命令留空也行，`gitlab-worktree` 检出前会自己 fetch。
 
    ```sh
-   git -C /home/neo/src/bagpackdefense_frontend fetch --prune origin && git -C /home/neo/src/bagpackdefense_frontend worktree add -b "agent/$DSH_SUPERAGENT_NAME" "$DSH_SUPERAGENT_DIR" origin/develop
+   /home/neo/.local/bin/gitlab-worktree --fetch-all
    ```
 
    如果服务器上还有能以你本人身份操作的命令行工具，把它们列进"禁用命令"。
 4. **提示词**：
-   - **交付要求（Delivery requirements）**：用 `examples/gitlab-feishu/delivery.md` 整段替换，并填好里面的 `<…>`：GitLab 地址、项目、目标分支、提交身份，以及 `gitlab-api` 的绝对路径 `/home/neo/.local/bin/gitlab-api`。
-   - **团队技能（Team skills）**：新建一个名为 `gitlab` 的技能，内容用 `examples/gitlab-feishu/skill-gitlab.md`，同样把 `<…>` 填好。
+   - **交付要求（Delivery requirements）**：用 `examples/gitlab-feishu/delivery.md` 整段替换，填好里面的 `<…>`：GitLab 地址和提交身份。规则包括：先弄清要改哪些仓库，不清楚就在话题里问；每个改动的仓库一个 MR；跨仓库时 MR 互相链接并写明合并顺序；汇报里列出全部 MR 链接。
+   - **团队技能（Team skills）**：新建一个名为 `gitlab` 的技能，内容用 `examples/gitlab-feishu/skill-gitlab.md`，填好 GitLab 地址，并在表格里用一句话写清每个仓库是什么（引擎或框架、语言、放了什么）。Worker 靠这句话判断需求落在哪个仓库。
+
+   两份模板里的路径、项目和分支是按本文的例子写的，不同就一起改。
 
 ## 9. 试一下
 
@@ -185,5 +195,7 @@ ssh -L 3082:127.0.0.1:3082 neo@<服务器地址>
 | 部署检查报 `sourceUnset` | GitHub 留空时必须配好飞书机器人：检查飞书卡片上的 CLI 路径 |
 | 报 `feishuUserIdentity` | lark-cli 没有设成 strict mode bot，重做第 4 步第 2 条 |
 | Worker push 时报 `Permission denied (publickey)` | `~/.ssh/config` 的 `gitlab-agent` 别名没生效，或者密钥设了密码 |
-| 准备命令失败，提示 worktree 或分支已存在 | 同名分支是之前留下的：在 clone 里删掉 `agent/<名字>` 分支和对应 worktree 后重试 |
-| `gitlab-api` 返回 22 | GitLab 返回了 4xx 或 5xx，stderr 里是 GitLab 的原始报错：401 是 token 问题，404 是路径或项目名不对 |
+| `gitlab-worktree` 失败，提示分支已被其他 worktree 检出 | 之前的工单留下了同名 worktree：在对应 clone 里 `git worktree list` 找到它，`git worktree remove` 后重试 |
+| `gitlab-api` 返回 22 | GitLab 返回了 4xx 或 5xx，stderr 里是 GitLab 的原始报错：401 是 token 问题，404 是路径、项目名不对，或 agent 账号不在这个项目里 |
+| `gitlab-api` 提示 `name a project with -p` | 登记了多个项目，调用时要用 `-p <简称>` 指明是哪个 |
+| 工单结束后 clone 里留着 `agent/…` 分支和 worktree | 不会自动清理。MR 合并后在 clone 里 `git worktree prune` 并删除分支，或定期清理 |
