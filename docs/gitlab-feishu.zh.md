@@ -173,7 +173,7 @@ ssh -L 3082:127.0.0.1:3082 neo@<服务器地址>
 
    如果服务器上还有能以你本人身份操作的命令行工具，把它们列进"禁用命令"。
 4. **提示词**：
-   - **交付要求（Delivery requirements）**：用 `examples/gitlab-feishu/delivery.md` 整段替换，填好里面的 `<…>`：GitLab 地址和提交身份。规则包括：先弄清要改哪些仓库，不清楚就在话题里问；每个改动的仓库一个 MR；跨仓库时 MR 互相链接并写明合并顺序；汇报里列出全部 MR 链接。
+   - **交付要求（Delivery requirements）**：用 `examples/gitlab-feishu/delivery.md` 整段替换，填好里面的 `<…>`：GitLab 地址和提交身份。规则包括：@ 机器人的需求即使没说清是哪个仓库、要改成什么，也会接单，由 Worker 先在话题里问清楚再动手（不加这条，主 Session 会把这类需求直接忽略）；每个改动的仓库一个 MR；跨仓库时 MR 互相链接并写明合并顺序；汇报里列出全部 MR 链接。
    - **团队技能（Team skills）**：新建一个名为 `gitlab` 的技能，内容用 `examples/gitlab-feishu/skill-gitlab.md`，填好 GitLab 地址，并在表格里用一句话写清每个仓库是什么（引擎或框架、语言、放了什么）。Worker 靠这句话判断需求落在哪个仓库。
 
    两份模板里的路径、项目和分支是按本文的例子写的，不同就一起改。
