@@ -5,7 +5,7 @@ import { SourceRegistry } from '../src/sources/registry.ts'
 import type { SourceKind } from '../src/sources/kind.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { OutboundMessage } from '../src/core/index.ts'
-import { Commands } from '../src/infra/commands.ts'
+import { CliError, Commands } from '../src/infra/commands.ts'
 import { HealthBoard } from '../src/infra/health.ts'
 import { sourceContextOf, type SourceContextDeps } from '../src/app/source-context.ts'
 import { feishuChannel, feishuTrigger, feishuTriggerId } from '../src/sources/feishu-trigger.ts'
@@ -158,5 +158,21 @@ describe('Source registry', () => {
     const reply: OutboundMessage = { id: 'reply-1', channel, text: 'Done', kind: 'reply' }
     expect(await sources.send(reply, commands)).toBe('sent')
     expect(run.mock.calls[0]![1]).toEqual(expect.arrayContaining(['+messages-reply', '--message-id', 'om_dm']))
+  })
+  it('reacts to a Feishu message, settles a reaction Feishu refuses as gone, and drops one a kind cannot make', async () => {
+    const sources = new SourceRegistry(() => SettingsSchema.parse({}))
+    sources.register(feishuKind); sources.register(githubKind)
+    const channel = feishuChannel('oc_team', 'om_stop', false)
+    const commands = new Commands(() => testDeployment(), {}, new AbortController().signal)
+    const lark = vi.spyOn(commands, 'lark').mockResolvedValue({})
+    const reaction: OutboundMessage = { id: 'stop-reaction-1', channel, text: 'OK', kind: 'reaction' }
+    expect(await sources.send(reaction, commands)).toBe('sent')
+    expect(lark.mock.calls[0]![0]).toEqual(['im', 'reactions', 'create', '--message-id', 'om_stop', '--data', '{"reaction_type":{"emoji_type":"OK"}}'])
+    // Such as a missing reaction permission: a courtesy Feishu refuses is not retried.
+    lark.mockRejectedValueOnce(new CliError('no permission', 99991672))
+    expect(await sources.send(reaction, commands)).toBe('gone')
+    lark.mockRejectedValueOnce(new CliError('timed out'))
+    await expect(sources.send(reaction, commands)).rejects.toThrow('timed out')
+    expect(await sources.send({ ...reaction, channel: { source: 'github', thread: 'github:7', address: { number: '7' } } }, commands)).toBe('gone')
   })
 })

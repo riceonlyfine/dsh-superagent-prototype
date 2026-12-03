@@ -28,6 +28,22 @@ export async function sendFeishu(host: Pick<SourceContext, 'commands'>, message:
   }
   return 'sent'
 }
+/**
+ * Adds the bot's emoji reaction (a Feishu emoji type, such as `OK`) to the target message. A reaction is a courtesy: one
+ * Feishu refuses, such as for a recalled message or a missing reaction permission, settles as gone rather than retrying;
+ * a failure without a Feishu error code, such as a timeout, retries.
+ */
+export async function reactFeishu(host: Pick<SourceContext, 'commands'>, message: OutboundMessage): Promise<'sent' | 'gone'> {
+  const messageId = message.channel.address.messageId
+  if (!messageId) throw new Error('Missing Feishu reaction target')
+  const data = JSON.stringify({ reaction_type: { emoji_type: message.text } })
+  try { await host.commands.lark(['im', 'reactions', 'create', '--message-id', messageId, '--data', data]) }
+  catch (error) {
+    if (error instanceof CliError && error.code !== undefined) return 'gone'
+    throw error
+  }
+  return 'sent'
+}
 /** Fallback chat link on the bot's brand; the message's own deep link on its Trigger is preferred when available. */
 export const feishuLink = (address: Record<string, string>, links: ChannelLinks): ChannelLink => ({
   url: feishuChatLink(links.feishu?.brand ?? 'feishu', address.chatId ?? ''), label: { zh: '飞书消息', en: 'Feishu message' },

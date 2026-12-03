@@ -297,7 +297,8 @@ export class Evals extends EnginePart {
       if (evaluation.strength !== 'explicit') return this.finish(thread, evaluation, { kind: 'ignore',
         reason: [{ code: 'stopNotExplicit' }], ...audit })
       const decision = this.finish(thread, evaluation, { kind: 'stop', reason: reasonOf(outcome.reason), ticketId: ticket.id, ...audit })
-      this.tickets.end(ticket.id, 'human', 'stopped', this.now(), typeof outcome.reason === 'string' ? outcome.reason : undefined)
+      const by = this.repo.triggers.get(evaluation.primary ?? evaluation.triggerIds.at(-1)!)
+      this.tickets.stop(ticket.id, typeof outcome.reason === 'string' ? outcome.reason : undefined, by)
       return decision
     }
     return this.accept(thread, evaluation, outcome)

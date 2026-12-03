@@ -51,6 +51,12 @@ export interface SourceChannel<C> {
    * @throws when delivery failed but may succeed on a later retry.
    */
   send(host: Pick<SourceContext, 'commands'>, message: OutboundMessage): Promise<'sent' | 'gone'>
+  /**
+   * Marks the message `message.channel` names with the emoji `message.text` names, idempotently by ID; returns `'gone'` when
+   * the Channel refuses it for good. A kind without `react` drops reactions.
+   * @throws when it failed but may succeed on a later retry.
+   */
+  react?(host: Pick<SourceContext, 'commands'>, message: OutboundMessage): Promise<'sent' | 'gone'>
   /** Returns the URL and label for `address`; `url` is empty when `links` lack the required deployment info. */
   link(address: Record<string, string>, links: ChannelLinks): ChannelLink
 }

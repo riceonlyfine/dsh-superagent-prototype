@@ -154,11 +154,13 @@ export class Tickets extends EnginePart {
     return true
   }
   /**
-   * Stops a ticket on behalf of a human, ending any active assignments.
+   * Stops a ticket on behalf of a human, ending any active assignments; a live ticket stopped `by` a person's message marks it.
    * @throws UserError when the ticket is unknown.
    */
-  stop(ticketId: string, reason?: string): Ticket {
+  stop(ticketId: string, reason?: string, by?: Trigger): Ticket {
+    const live = liveTicket(this.require(ticketId))
     this.end(ticketId, 'human', 'stopped', this.now(), reason)
+    if (live && by) this.replies.reactStopped(ticketId, by)
     return this.require(ticketId)
   }
   /**

@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { CHAT, feishu, startRuntime, type Host } from './fixtures/host.ts'
 import { repliedTo } from '../src/app/links.ts'
+import { key } from '../src/core/ids.ts'
 import { inputMessage } from '../src/executor/dsh.ts'
 
 let h: Host | undefined
@@ -86,6 +87,9 @@ it('leaves a delivered follow-up to its ticket\'s worker: the main Session may s
   const stop = await settle('7', '先停一下')
   expect(await h!.route({ kind: 'stop', ticket_id: ticket.id, trigger_id: stop })).toMatchObject({ decision: 'stop' })
   expect(h.runtime.store.tickets.get(ticket.id)!.ended).toMatchObject({ by: 'human', outcome: 'stopped' })
+  // The stopping message gets an OK reaction instead of a reply.
+  expect(h.runtime.store.receipts.get(key('stop-reaction', stop))).toMatchObject({ kind: 'reaction', text: 'OK', ticketId: ticket.id,
+    channel: h.runtime.store.triggers.get(stop)!.channel })
 })
 
 /**

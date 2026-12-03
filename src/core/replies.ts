@@ -43,6 +43,13 @@ export class Replies extends EnginePart {
   acknowledgeAccepted(ticketId: string, trigger: Trigger, text: string): void {
     if (trigger.channel && trigger.human) this.options.outbox.send({ id: key('ack', trigger.id), channel: trigger.channel, text, kind: 'acknowledgement', ticketId })
   }
+  /**
+   * Mark the message with which a person stopped a ticket, so they see it was taken without another message; the
+   * Channel's reaction is an OK emoji where it supports one.
+   */
+  reactStopped(ticketId: string, trigger: Trigger): void {
+    if (trigger.channel && trigger.human) this.options.outbox.send({ id: key('stop-reaction', trigger.id), channel: trigger.channel, text: 'OK', kind: 'reaction', ticketId })
+  }
   /** Withdraw a ticket's question for a person from the outbox, unless it went out already. */
   withdrawAttention(attentionId: string): void { this.options.outbox.withdraw(key('attention-reply', attentionId)) }
   private acknowledge(request: Extract<ReplyRequest, { purpose: 'acknowledgement' }>): Reply {
