@@ -75,3 +75,31 @@ it('gives up a release of subagents that does not end within 10 seconds, and can
   } finally { vi.useRealTimers() }
   expect(agent.cancel).toHaveBeenCalledWith({ kind: 'user' }, { keepInbox: false })
 })
+
+/** DSH 0.2.2's subagents: a tree's work to join, descendants to list, and an interrupt, with no release of chosen children. */
+function setupTree(waitForTreeWork: (agent: Agent) => Promise<boolean> = async () => false) {
+  const { ctx, agent } = setup(async () => false)
+  const child = { id: 'child-1', idle: false, whenIdle: vi.fn(async () => {}) }
+  const subagents = {
+    waitForTreeWork: vi.fn(waitForTreeWork),
+    listDescendants: vi.fn(async () => [{ id: 'child-1', kind: 'child' }, { id: 'gone', kind: 'child' }, { id: 'broken', kind: 'diagnostic' }]),
+    interrupt: vi.fn((_id: string, _authority: Agent) => { child.idle = true }),
+  }
+  const agents = new Map<string, unknown>([['worker-t1', agent], ['child-1', child], ['broken', child]])
+  const tree = { ...ctx, get: (name: string) => name === 'subagents' ? subagents : ctx.get(name), agents: { get: (id: string) => agents.get(id) } } as unknown as Context
+  return { ctx: tree, agent, child, subagents }
+}
+
+it('joins the work of a worker\'s subagent tree on DSH 0.2.2', async () => {
+  const { ctx, agent, subagents } = setupTree(async () => false)
+  expect(await untilQuiet(ctx, agent, new AbortController().signal)).toBe(true)
+  expect(subagents.waitForTreeWork).toHaveBeenCalledWith(agent)
+})
+
+it('interrupts a worker\'s live subagents on DSH 0.2.2, waits until they are idle, and cancels the turn their ends woke', async () => {
+  const { ctx, agent, child, subagents } = setupTree()
+  await stopSubagents(ctx, agent, true)
+  expect(subagents.interrupt.mock.calls).toEqual([['child-1', agent]])
+  expect(child.whenIdle).toHaveBeenCalled()
+  expect(agent.cancel).toHaveBeenCalledWith({ kind: 'user' }, { keepInbox: true })
+})

@@ -593,6 +593,9 @@ describe('a worker whose work runs in the background', () => {
     h.runtime.engine.stopTicket(two.ticket.id)
     await vi.waitFor(() => expect(h.subagents.service.drainChildren).toHaveBeenCalled())
     await vi.waitFor(() => expect(other.cancel.mock.invocationCallOrder.at(-1)).toBeGreaterThan(h.subagents.service.drainChildren.mock.invocationCallOrder.at(-1)!))
+
+    // The health detail names what failed, not only that the stop did.
+    await vi.waitFor(() => expect(h.runtime.health.worker?.detail).toContain('ACTIVATION_TEARDOWN_FAILED'))
   })
   it('stops the jobs and the turn of a worker a restart in this process left running, before its Assignment starts again', async () => {
     const one = await h.acceptedTicket(feishu('1', '@bot 修一'))

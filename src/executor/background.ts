@@ -13,11 +13,18 @@ interface Jobs {
   kill(id: string, caller: string, reason?: string): unknown
   readonly events: { subscribe(filter: { owner: string }, listener: (event: { type: string }) => void): () => void }
 }
-/** What the Executor uses of DSH's subagents: joining a worker's subagents that work, its subagents, and releasing them. */
+/**
+ * What the Executor uses of DSH's subagents: joining a worker's subagents that work, listing them, and stopping them. DSH
+ * 0.2.1 has the first three; DSH 0.2.2 replaced them with the last three, and releases only whole trees, which would close
+ * a worker's Session to subagents while it stays loaded, so its subagents are interrupted instead.
+ */
 interface Subagents {
-  waitForChildren(parent: Agent): Promise<boolean>
-  listChildren(parentSessionId: string): Promise<readonly { id: string }[]>
-  drainChildren(parent: Agent, childIds: readonly string[]): Promise<void>
+  waitForChildren?(parent: Agent): Promise<boolean>
+  listChildren?(parentSessionId: string): Promise<readonly { id: string }[]>
+  drainChildren?(parent: Agent, childIds: readonly string[]): Promise<void>
+  waitForTreeWork?(root: Agent): Promise<boolean>
+  listDescendants?(rootSessionId: string): Promise<readonly { id: string; kind?: string }[]>
+  interrupt?(targetSessionId: string, authority: Agent): void
 }
 /** How long a stop waits for a killed job to end, collecting its end so the worker is not woken to hear of it. */
 const KILL_WAIT_MS = 10_000
@@ -49,7 +56,9 @@ const joins = new WeakMap<Agent, Promise<boolean>>()
 function childrenEnd(subagents: Subagents, agent: Agent): Promise<boolean> {
   let join = joins.get(agent)
   if (!join) {
-    join = subagents.waitForChildren(agent).finally(() => { joins.delete(agent) })
+    const work = subagents.waitForChildren ? subagents.waitForChildren(agent)
+      : subagents.waitForTreeWork ? subagents.waitForTreeWork(agent) : Promise.resolve(false)
+    join = work.finally(() => { joins.delete(agent) })
     joins.set(agent, join)
   }
   return join
@@ -133,6 +142,19 @@ export async function collectJob(ctx: Context, sessionId: string, job: { id: str
   return undefined
 }
 
+/** The subagents the worker's Session had: its direct children on DSH 0.2.1, all its descendants on DSH 0.2.2. */
+async function subagentIds(subagents: Subagents, agent: Agent): Promise<string[]> {
+  if (subagents.listChildren) return (await subagents.listChildren(agent.id)).map(child => child.id)
+  if (subagents.listDescendants) return (await subagents.listDescendants(agent.id)).filter(entry => entry.kind !== 'diagnostic').map(entry => entry.id)
+  return []
+}
+/** Release the live subagents `live` on DSH 0.2.1; on DSH 0.2.2, interrupt them and wait until each is idle. */
+async function release(ctx: Context, subagents: Subagents, agent: Agent, live: readonly string[]): Promise<void> {
+  if (subagents.drainChildren) return subagents.drainChildren(agent, live)
+  for (const id of live) subagents.interrupt?.(id, agent)
+  await Promise.all(live.map(id => ctx.agents.get(id as SessionId)?.whenIdle()))
+}
+
 /**
  * Release the worker's live subagents, for a bounded time. DSH delivers each one's end to the worker before the release
  * returns, which wakes it, so the worker's turn is cancelled after, keeping its inbox when `keepInbox`, and the stop ends
@@ -142,9 +164,9 @@ export async function stopSubagents(ctx: Context, agent: Agent, keepInbox = fals
   const subagents = subagentsOf(ctx)
   if (!subagents) return
   // The catalog lists every subagent the Session had; one that ended has no agent.
-  const live = (await subagents.listChildren(agent.id)).map(child => child.id).filter(id => ctx.agents.get(id as SessionId))
+  const live = (await subagentIds(subagents, agent)).filter(id => ctx.agents.get(id as SessionId))
   if (!live.length) return
-  try { await until(subagents.drainChildren(agent, live), undefined, DRAIN_LIMIT_MS) }
+  try { await until(release(ctx, subagents, agent, live), undefined, DRAIN_LIMIT_MS) }
   finally {
     if (agent.status !== 'idle') cancelled.add(agent)
     agent.cancel({ kind: 'user' }, { keepInbox })
