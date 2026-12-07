@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""ticket-cleanup: remove the directories of tickets that ended long ago, with their git worktrees and pushed agent branches.
+
+dsh-superagent keeps every ticket's directory, because a person's reply on the ticket's thread can resume an ended ticket.
+Over time the directories, mostly their build output, fill the disk. This script reads the tickets from the state
+directory's orchestrator.sqlite (read-only, safe while the service runs) and, for every ticket that ended more than
+--days days ago, removes its directory when every git checkout in it is clean and has nothing unpushed. It then prunes
+the clones' worktree lists and deletes the ticket's local `agent/<ticket name>` branch when all its commits are on a
+remote. Without --delete it only reports what it would do.
+
+Usage:
+  ticket-cleanup --state-dir DIR [--days N] [--delete]
+
+A ticket that is still open or ended recently is not touched. A directory is kept, with the reason printed, when a
+checkout in it has uncommitted or untracked files, commits that no remote has, or git fails on it. Files git ignores,
+such as node_modules or build output, do not keep a directory. A resumed ticket checks its projects out again with
+gitlab-worktree, from the branch on the remote when the local one is gone.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+
+NAME = re.compile(r'^[A-Za-z0-9_][A-Za-z0-9_.-]*$')
+
+
+def git(cwd, *args):
+    """Run git in cwd and return its stripped standard output; raise CalledProcessError with stderr on failure."""
+    return subprocess.run(['git', '-C', cwd, *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def ended_at(value):
+    """Parse an ISO time as the service writes it, with a trailing Z, on Pythons before 3.11 too."""
+    return datetime.fromisoformat(value.replace('Z', '+00:00'))
+
+
+def tickets(state_dir):
+    """Yield the stored tickets as dicts, reading orchestrator.sqlite without writing to it."""
+    path = os.path.join(state_dir, 'orchestrator.sqlite')
+    if not os.path.isfile(path):
+        sys.exit(f'ticket-cleanup: {path} does not exist; pass the stateDir of the dsh-superagent profile')
+    db = sqlite3.connect(f'file:{path}?mode=ro', uri=True)
+    try:
+        for (value,) in db.execute('SELECT value FROM ticket'):
+            yield json.loads(value)
+    finally:
+        db.close()
+
+
+def checkouts(directory):
+    """The git checkouts of a ticket directory: the directory itself, or its immediate subdirectories."""
+    if os.path.exists(os.path.join(directory, '.git')):
+        return [directory]
+    return sorted(os.path.join(directory, entry) for entry in os.listdir(directory)
+                  if not os.path.islink(os.path.join(directory, entry)) and os.path.exists(os.path.join(directory, entry, '.git')))
+
+
+def size(directory):
+    """Total size of the files under directory, without following links."""
+    total = 0
+    for root, _dirs, files in os.walk(directory):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def human(bytes_):
+    for unit in ('B', 'KB', 'MB', 'GB'):
+        if bytes_ < 1024 or unit == 'GB':
+            return f'{bytes_:.0f} {unit}' if unit == 'B' else f'{bytes_:.1f} {unit}'
+        bytes_ /= 1024
+
+
+def main():
+    parser = argparse.ArgumentParser(prog='ticket-cleanup', description=__doc__.split('\n\n')[0])
+    parser.add_argument('--state-dir', required=True, help='the stateDir of the dsh-superagent profile')
+    parser.add_argument('--days', type=int, default=14, help='only tickets that ended more than this many days ago (default 14)')
+    parser.add_argument('--delete', action='store_true', help='remove; without it, only report')
+    options = parser.parse_args()
+    if options.days < 0:
+        parser.error('--days must not be negative')
+    cutoff = datetime.now(timezone.utc) - timedelta(days=options.days)
+    fetched = {}
+    freed = kept = removed = 0
+
+    def fetch(clone):
+        """Fetch a clone once per run, so 'on a remote' means what the remote has now; remember a failure."""
+        if clone not in fetched:
+            try:
+                git(clone, 'fetch', '--prune', '--quiet', 'origin')
+                fetched[clone] = None
+            except subprocess.CalledProcessError as error:
+                fetched[clone] = (error.stderr or '').strip() or 'git fetch failed'
+        return fetched[clone]
+
+    def inspect(checkout):
+        """The checkout's clone, and why removing the checkout would lose work, or None when it is clean and on a remote."""
+        try:
+            clone = os.path.dirname(os.path.abspath(os.path.join(checkout, git(checkout, 'rev-parse', '--git-common-dir'))))
+            failure = fetch(clone)
+            if failure:
+                return clone, f'cannot fetch {clone}: {failure}'
+            if git(checkout, 'status', '--porcelain', '--untracked-files=normal'):
+                return clone, 'uncommitted or untracked files'
+            if git(checkout, 'rev-list', '--count', 'HEAD', '--not', '--remotes') != '0':
+                return clone, 'commits that no remote has'
+            return clone, None
+        except subprocess.CalledProcessError as error:
+            return None, f'git failed: {(error.stderr or "").strip() or error}'
+
+    def drop_branch(clone, name):
+        """Forget the clone's removed worktrees and delete the ticket's local branch when a remote has all its commits."""
+        try:
+            git(clone, 'worktree', 'prune')
+            branch = f'refs/heads/agent/{name}'
+            if subprocess.run(['git', '-C', clone, 'show-ref', '--verify', '--quiet', branch]).returncode == 0 \
+                    and git(clone, 'rev-list', '--count', branch, '--not', '--remotes') == '0':
+                git(clone, 'branch', '-D', f'agent/{name}')
+        except subprocess.CalledProcessError as error:
+            print(f'  kept branch agent/{name} in {clone}: {(error.stderr or "").strip() or error}', flush=True)
+
+    for ticket in tickets(options.state_dir):
+        execution, ended = ticket.get('execution'), ticket.get('ended')
+        if not execution or not ended or ended_at(ended['at']) > cutoff:
+            continue
+        name, directory = execution.get('name', ''), execution.get('directory', '')
+        # The service names a ticket directory `<root>/<name>`; refuse anything else rather than remove a wrong path.
+        if not NAME.match(name) or not os.path.isabs(directory) or os.path.basename(os.path.normpath(directory)) != name:
+            print(f'kept {directory or "(no directory)"}: not a ticket directory the service would create', flush=True)
+            kept += 1
+            continue
+        if not os.path.isdir(directory) or os.path.islink(directory):
+            continue
+        clones, reasons = set(), []
+        for checkout in checkouts(directory):
+            clone, why = inspect(checkout)
+            if clone:
+                clones.add(clone)
+            if why:
+                reasons.append(f'{os.path.relpath(checkout, directory)}: {why}')
+        if reasons:
+            print(f'kept {directory}: {"; ".join(reasons)}', flush=True)
+            kept += 1
+            continue
+        bytes_ = size(directory)
+        what = f'{directory} ({human(bytes_)}), ticket {ticket["id"]} ended {ended["at"]}'
+        if options.delete:
+            shutil.rmtree(directory)
+            print(f'removed {what}', flush=True)
+            for clone in sorted(clones):
+                drop_branch(clone, name)
+        else:
+            print(f'would remove {what}', flush=True)
+        freed += bytes_
+        removed += 1
+
+    verb = 'removed' if options.delete else 'would remove'
+    print(f'{verb} {removed} ticket director{"y" if removed == 1 else "ies"}, {human(freed)}; kept {kept}', flush=True)
+
+
+if __name__ == '__main__':
+    main()

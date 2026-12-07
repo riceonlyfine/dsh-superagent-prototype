@@ -111,10 +111,10 @@ git clone -b feat/gitlab-feishu-mode https://github.com/riceonlyfine/dsh-superag
 pnpm install && pnpm build
 ```
 
-把 `gitlab-api`、`gitlab-worktree` 链接到 `~/.local/bin`，复制 `repos` 模板（路径不同就改一下）：
+把 `gitlab-api`、`gitlab-worktree`、`ticket-cleanup` 链接到 `~/.local/bin`，复制 `repos` 模板（路径不同就改一下）：
 
 ```bash
-ln -sf ~/dsh-superagent/scripts/gitlab-api ~/dsh-superagent/scripts/gitlab-worktree ~/.local/bin/ && cp ~/dsh-superagent/examples/gitlab-feishu/repos ~/.config/gitlab-agent/repos
+ln -sf ~/dsh-superagent/scripts/gitlab-api ~/dsh-superagent/scripts/gitlab-worktree ~/dsh-superagent/scripts/ticket-cleanup ~/.local/bin/ && cp ~/dsh-superagent/examples/gitlab-feishu/repos ~/.config/gitlab-agent/repos
 ```
 
 验证：三个项目各打印出 `develop` 分支的 JSON，最后打印出 agent 账号的 JSON，就说明第 3 步的配置和权限都通了：
@@ -188,6 +188,28 @@ ssh -L 3082:127.0.0.1:3082 neo@<服务器地址>
 
 在你日常使用的 DSH profile（不是 `superagent`）里，按 `docs/006-deployment.md` 的 Hourly check 一节建一个每小时的定时检查。服务挂了，它会自动重启。
 
+## 11. 定期清理工单目录
+
+插件不会删除工单目录：工单结束后，有人在原话题里回复还能接着做。目录里的 worktree 和 clone 共用 git 历史，占空间的主要是构建产物，时间长了需要清理。`ticket-cleanup` 读取工单记录，找出结束超过 14 天的工单，删除它们的目录。服务运行时也可以跑。
+
+先看看会删哪些（不加 `--delete` 只列出，不删除）：
+
+```bash
+~/.local/bin/ticket-cleanup --state-dir /home/neo/.dsh/state/superagent
+```
+
+`--state-dir` 填第 6 步 profile 配置里的 `stateDir`。没问题的话，用 `crontab -e` 加一行，每周日凌晨 4 点清理一次：
+
+```
+0 4 * * 0 /home/neo/.local/bin/ticket-cleanup --state-dir /home/neo/.dsh/state/superagent --delete >> /home/neo/ticket-cleanup.log 2>&1
+```
+
+- 用 `--days N` 改天数。还没结束的工单不会动。
+- 目录里有未提交或未跟踪的文件，或者有还没推到远端的提交，这个目录会保留，日志里会写明原因。`.gitignore` 忽略的文件（`node_modules`、构建输出）不影响清理。
+- 删除目录后，它会在 clone 里执行 `git worktree prune`。工单的本地分支 `agent/…` 的提交都已经在远端的话，也一并删掉。
+- 删掉以后，旧话题里再有人追问，Worker 执行 `gitlab-worktree` 会从远端的 `agent/…` 分支接着做。远端分支也没了（MR 已合并并删除了源分支），就从 `develop` 重新开始。
+- MR 如果用 squash 合并，合并后工单分支里的原始提交不在任何远端分支上，这个工单会一直因为"有还没推到远端的提交"被保留。确认 MR 已经合并后，手动删除这个目录即可。
+
 ## 排查
 
 | 现象 | 原因和处理 |
@@ -199,4 +221,5 @@ ssh -L 3082:127.0.0.1:3082 neo@<服务器地址>
 | `gitlab-api` 返回 22 | GitLab 返回了 4xx 或 5xx，stderr 里是 GitLab 的原始报错：401 是 token 问题，404 是路径、项目名不对，或 agent 账号不在这个项目里 |
 | 话题里说"停"之后工单停了，但那条消息上没有 👌 | 飞书应用没开"发送、删除消息表情回复"权限：开通并发布新版本。没有 @ 机器人的回复，飞书会一直显示未读，这是正常的 |
 | `gitlab-api` 提示 `name a project with -p` | 登记了多个项目，调用时要用 `-p <简称>` 指明是哪个 |
-| 工单结束后 clone 里留着 `agent/…` 分支和 worktree | 不会自动清理。MR 合并后在 clone 里 `git worktree prune` 并删除分支，或定期清理 |
+| 工单结束后 clone 里留着 `agent/…` 分支和 worktree | 插件不会自动清理，按第 11 步定期运行 `ticket-cleanup` |
+| `ticket-cleanup` 一直保留某个目录 | 日志里写了原因：有未提交的改动，或者有提交不在远端。确认不需要后手动删除这个目录，再在 clone 里 `git worktree prune` |

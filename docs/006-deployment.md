@@ -154,6 +154,8 @@ Setup must succeed before polling or work starts. Overview lists missing require
    ```
 
    List personal CLIs, such as one signed in to your own account, as blocked commands.
+
+   dsh-superagent never removes a Ticket directory, because a reply on its Thread can resume an ended Ticket. Run `scripts/ticket-cleanup --state-dir <stateDir> --delete` on a schedule, for example weekly from cron. It removes the directories of Tickets that ended more than 14 days ago (`--days`), unless a checkout in one has uncommitted or untracked files or commits that no remote has, then prunes the clones' worktrees and deletes the pushed `agent/<name>` branches. Without `--delete` it only reports.
 4. **Prompts.** Set the team sections: the GitHub disclosure line, review bots, the commit author and the auto-merge condition.
 
 ### Management API

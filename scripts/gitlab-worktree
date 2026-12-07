@@ -7,7 +7,8 @@
 #
 # Usage:
 #   gitlab-worktree <name>         fetch the clone, then check out $DSH_SUPERAGENT_DIR/<name> on branch agent/$DSH_SUPERAGENT_NAME,
-#                                  new from origin/<target branch>, or the existing branch when the ticket made it before;
+#                                  new from origin/<target branch>, or the ticket's branch when it made one before: the local
+#                                  branch, or the pushed one once ticket-cleanup removed the local one;
 #                                  prints the worktree's path, and only that when it already exists
 #   gitlab-worktree --fetch-all    fetch every configured clone, for example as the prepare command
 set -eu
@@ -47,6 +48,9 @@ git -C "$clone" fetch --prune --quiet origin || fail "fetching $name in $clone f
 git -C "$clone" worktree prune
 if git -C "$clone" show-ref --verify --quiet "refs/heads/$branch"; then
   git -C "$clone" worktree add --quiet "$worktree" "$branch" >&2
+elif git -C "$clone" show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+  # The ticket pushed this branch before its local one was cleaned up (see scripts/ticket-cleanup): continue from the push.
+  git -C "$clone" worktree add --quiet -b "$branch" "$worktree" "origin/$branch" >&2
 else
   git -C "$clone" worktree add --quiet -b "$branch" "$worktree" "origin/$target" >&2
 fi
