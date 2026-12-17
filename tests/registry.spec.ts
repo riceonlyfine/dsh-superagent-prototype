@@ -159,6 +159,25 @@ describe('Source registry', () => {
     expect(await sources.send(reply, commands)).toBe('sent')
     expect(run.mock.calls[0]![1]).toEqual(expect.arrayContaining(['+messages-reply', '--message-id', 'om_dm']))
   })
+  it('replies in the chat with the same idempotency key when Feishu refuses a topic reply to the message', async () => {
+    const sources = new SourceRegistry(() => SettingsSchema.parse({}))
+    sources.register(feishuKind)
+    const channel = feishuChannel('oc_team', 'om_flat', false)
+    const commands = new Commands(() => testDeployment(), {}, new AbortController().signal)
+    const lark = vi.spyOn(commands, 'lark').mockResolvedValue({})
+    const reply: OutboundMessage = { id: 'reply-flat', channel, text: 'Done', kind: 'reply' }
+    lark.mockRejectedValueOnce(new CliError('Your request contains an invalid request parameter, ext=this message not support reply_in_thread. (230001)', 230001))
+    expect(await sources.send(reply, commands)).toBe('sent')
+    expect(lark.mock.calls.map(([args]) => args.includes('--reply-in-thread'))).toEqual([true, false])
+    expect(lark.mock.calls[1]![0]).toEqual(['im', '+messages-reply', '--message-id', 'om_flat', '--markdown', 'Done', '--idempotency-key', 'reply-flat'])
+    // Another invalid parameter is not a refused topic reply, and a recalled target settles as gone on the fallback too.
+    lark.mockClear().mockRejectedValueOnce(new CliError('invalid markdown (230001)', 230001))
+    await expect(sources.send(reply, commands)).rejects.toThrow('invalid markdown')
+    expect(lark).toHaveBeenCalledTimes(1)
+    lark.mockRejectedValueOnce(new CliError('this message not support reply_in_thread (230001)', 230001))
+      .mockRejectedValueOnce(new CliError('message has been withdrawn (230011)', 230011))
+    expect(await sources.send(reply, commands)).toBe('gone')
+  })
   it('reacts to a Feishu message, settles a reaction Feishu refuses as gone, and drops one a kind cannot make', async () => {
     const sources = new SourceRegistry(() => SettingsSchema.parse({}))
     sources.register(feishuKind); sources.register(githubKind)

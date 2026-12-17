@@ -15,14 +15,26 @@ export const feishuChatLink = (brand: 'feishu' | 'lark', chatId: string): string
  */
 const gone = (error: unknown): boolean => error instanceof CliError && error.code !== undefined && (error.code === 230011
   || /withdrawn/i.test(error.message) || (Math.floor(error.code / 100) === 2300 && /not found/i.test(error.message)))
-/** Replies in the topic of the target message; Feishu keeps at most one reply per idempotency key (the outgoing message's `message.id`). */
+/** True when Feishu refuses a topic reply to the target message (230001, "this message not support reply_in_thread"). */
+const noThread = (error: unknown): boolean => error instanceof CliError && error.code === 230001 && /reply_in_thread/i.test(error.message)
+/**
+ * Replies in the topic of the target message, or, where Feishu refuses a topic reply to it, as a quoted reply in its chat.
+ * Feishu keeps at most one reply per idempotency key (the outgoing message's `message.id`); a refused topic reply created
+ * nothing, so the quoted reply reuses the key.
+ */
 export async function sendFeishu(host: Pick<SourceContext, 'commands'>, message: OutboundMessage): Promise<'sent' | 'gone'> {
   const messageId = message.channel.address.messageId
   if (!messageId) throw new Error('Missing Feishu reply target')
   const text = checkedImText(message.text)
-  const reply = ['im', '+messages-reply', '--message-id', messageId, '--markdown', text, '--reply-in-thread', '--idempotency-key', message.id]
-  try { await host.commands.lark(reply) }
-  catch (error) {
+  const reply = (thread: boolean) => ['im', '+messages-reply', '--message-id', messageId, '--markdown', text,
+    ...thread ? ['--reply-in-thread'] : [], '--idempotency-key', message.id]
+  try {
+    try { await host.commands.lark(reply(true)) }
+    catch (error) {
+      if (!noThread(error)) throw error
+      await host.commands.lark(reply(false))
+    }
+  } catch (error) {
     if (gone(error)) return 'gone'
     throw error
   }
