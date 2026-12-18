@@ -218,6 +218,7 @@ ssh -L 3082:127.0.0.1:3082 neo@<服务器地址>
 | 报 `feishuUserIdentity` | lark-cli 没有设成 strict mode bot，重做第 4 步第 2 条 |
 | Worker push 时报 `Permission denied (publickey)` | `~/.ssh/config` 的 `gitlab-agent` 别名没生效，或者密钥设了密码 |
 | `gitlab-worktree` 失败，提示分支已被其他 worktree 检出 | 之前的工单留下了同名 worktree：在对应 clone 里 `git worktree list` 找到它，`git worktree remove` 后重试 |
+| 工单失败，报 `fetching ref … failed: incorrect old value provided` 或 `cannot lock ref` | 几个工单同时在同一个 clone 里 fetch，互相冲突。新版 `gitlab-worktree` 会给每个 clone 加锁并重试一次：`git pull` 后在面板里点工单的「重试」。前面的 `post-quantum key exchange` 警告是 OpenSSH 客户端提示 GitLab 服务器的 SSH 版本较旧，不影响使用 |
 | `gitlab-api` 返回 22 | GitLab 返回了 4xx 或 5xx，stderr 里是 GitLab 的原始报错：401 是 token 问题，404 是路径、项目名不对，或 agent 账号不在这个项目里 |
 | 话题里说"停"之后工单停了，但那条消息上没有 👌 | 飞书应用没开"发送、删除消息表情回复"权限：开通并发布新版本。没有 @ 机器人的回复，飞书会一直显示未读，这是正常的 |
 | `gitlab-api` 提示 `name a project with -p` | 登记了多个项目，调用时要用 `-p <简称>` 指明是哪个 |

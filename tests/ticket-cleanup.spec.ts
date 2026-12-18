@@ -1,8 +1,9 @@
-/** Tests for scripts/ticket-cleanup and the resume path of scripts/gitlab-worktree, against real git repositories in a temporary directory. */
-import { execFileSync } from 'node:child_process'
+/** Tests for scripts/ticket-cleanup and scripts/gitlab-worktree, against real git repositories in a temporary directory. */
+import { execFile, execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
@@ -88,6 +89,32 @@ it('keeps directories that would lose work, and does not touch open or recently 
   for (const name of ['dirty', 'local', 'open', 'recent']) expect(existsSync(join(work, name, 'server'))).toBe(true)
   expect(git(clone, 'branch', '--list', 'agent/local')).toContain('agent/local')
 })
+
+it('checks out for several tickets at once while the remote moves, one fetch of the clone at a time', async () => {
+  // Linux has flock(1); elsewhere stand in with Perl, whose flock on the inherited descriptor stays held after it exits.
+  const bin = join(root, 'bin')
+  mkdirSync(bin)
+  writeFileSync(join(bin, 'flock'), `#!/usr/bin/perl
+use Fcntl ':flock'; my $fd = $ARGV[-1]; open(my $fh, '>&=', $fd) or die "flock: $!"; flock($fh, LOCK_EX) or die "flock: $!"; exit 0
+`, { mode: 0o755 })
+  const path = execFileSync('sh', ['-c', 'command -v flock || true'], { encoding: 'utf8' }).trim() ? process.env.PATH! : `${bin}:${process.env.PATH}`
+  const seed = join(root, 'seed')
+  const run = promisify(execFile)
+  for (let round = 0; round < 3; round++) {
+    // New commits and branches on the remote give every fetch refs to update, which is where concurrent fetches collide.
+    for (let i = 0; i < 3; i++) {
+      writeFileSync(join(seed, `r${round}${i}.txt`), 'x\n')
+      git(seed, 'add', '.'); git(seed, 'commit', '-q', '-m', `r${round}${i}`)
+      git(seed, 'push', '-q', join(root, 'origin.git'), 'develop', `develop:refs/heads/feature-${round}${i}`)
+    }
+    const names = Array.from({ length: 5 }, (_, i) => `race-${round}-${i}`)
+    const runs = [...names.map(name => run(join(scripts, 'gitlab-worktree'), ['server'],
+      { env: env({ PATH: path, DSH_SUPERAGENT_DIR: join(work, name), DSH_SUPERAGENT_NAME: name }) })),
+    run(join(scripts, 'gitlab-worktree'), ['--fetch-all'], { env: env({ PATH: path }) })]
+    await Promise.all(runs)
+    for (const name of names) expect(existsSync(join(work, name, 'server', `r${round}2.txt`))).toBe(true)
+  }
+}, 30_000)
 
 it('refuses a stored directory whose name is not the ticket name, and honours --days', () => {
   const elsewhere = join(root, 'elsewhere')
